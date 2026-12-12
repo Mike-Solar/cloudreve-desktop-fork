@@ -34,7 +34,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { DriveInfo } from "./types";
 import {  SecondaryButton, SecondaryErrorButton } from "../../common/StyledComponent";
 import { ask } from '@tauri-apps/plugin-dialog';
-import { isMacOS } from "../../utils/platform";
+import { isLinux, isMacOS } from "../../utils/platform";
 import FileProviderSetup from "../../common/FileProviderSetup";
 import { useWindowFocus } from "../../hooks/useWindowFocus";
 
@@ -248,7 +248,7 @@ export default function DrivesSection() {
       case "system_managed":
         return t("macOS.systemManaged");
       case "unavailable":
-        return t("macOS.unavailable");
+        return isMacOS ? t("macOS.unavailable") : t("popup.statusUnavailable");
       case "needs_enablement":
         return t("macOS.needsEnablement");
       default:
@@ -475,7 +475,7 @@ export default function DrivesSection() {
                     </SecondaryButton>
                   )}
 
-                  {!isMacOS && <SecondaryButton
+                  {!isMacOS && !isLinux && <SecondaryButton
                     size="small"
                     startIcon={<FilterListRounded />}
                     onClick={() => handleEditIgnorePatterns(drive.id)}

@@ -2,7 +2,7 @@
 
 ![Hero Image](docs/hero.png)
 
-A cross-platform desktop client for [Cloudreve](https://github.com/cloudreve/Cloudreve) cloud storage, built with Tauri and React. Provides native on-demand file synchronization via the **Windows Cloud Files API (CFAPI)** on Windows and **Apple File Provider** on macOS.
+A cross-platform desktop client for [Cloudreve](https://github.com/cloudreve/Cloudreve) cloud storage, built with Tauri and React. Provides native on-demand file synchronization via the **Windows Cloud Files API (CFAPI)** on Windows, **Apple File Provider** on macOS, and **FUSE** on Linux.
 
 ## Download
 
@@ -21,6 +21,7 @@ A cross-platform desktop client for [Cloudreve](https://github.com/cloudreve/Clo
   - **macOS Finder**: state badges (shared, no access, conflict), scoped manual sync actions, View online, conflict resolution, and native menu-bar popover
 - **Multi-provider uploads** aligned with Cloudreve server (local, S3, OneDrive, Qiniu, Upyun, and encrypted storage)
 - **System tray / menu bar app** with upload progress and multi-drive management
+- **Linux filesystem integration** through a user-mounted FUSE filesystem with on-demand downloads and buffered uploads
 
 ## Building from Source
 
@@ -95,6 +96,53 @@ bash macos/build.sh
 
 See [docs/macos.md](docs/macos.md) for local Xcode development signing, Intel / Universal cross-compilation, notarization, and GitHub Release DMG packaging.
 
+### Linux
+
+#### Prerequisites
+
+- A Linux desktop with `/dev/fuse` and `fusermount3` available to the current user
+- **Rust** 1.89+, **Node.js** 18+, **Yarn**, and **Tauri CLI** 2.11+
+- Tauri's GTK/WebKit build dependencies and `fuse3`
+
+On Debian or Ubuntu:
+
+```bash
+sudo apt install build-essential libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+  libayatana-appindicator3-dev librsvg2-dev fuse3
+```
+
+On Arch Linux:
+
+```bash
+sudo pacman -S --needed base-devel openssl gtk3 webkit2gtk-4.1 \
+  libayatana-appindicator librsvg fuse3
+```
+
+#### Development & Build
+
+```bash
+yarn --cwd ui install
+cargo tauri dev
+
+# Build deb, rpm, and AppImage packages under target/release/bundle/
+cargo tauri build
+```
+
+For AppImage builds on Arch Linux, point linuxdeploy at the distribution's GTK library directory:
+
+```bash
+LD_GTK_LIBRARY_PATH=/usr/lib cargo tauri build
+```
+
+Adding a drive mounts it at the selected empty directory; root privileges are not required. Local writes are buffered in per-handle temporary files and uploaded on flush or fsync. Closing the app, removing a drive, or reauthorizing it unmounts the filesystem. Nautilus/Dolphin sync-state badges and context-menu extensions are not currently included.
+
+Run the normal Linux provider tests, plus the opt-in real kernel mount test where `/dev/fuse` is available:
+
+```bash
+cargo test -p cloudreve-linux-provider
+cargo test -p cloudreve-linux-provider mounts_and_reads_through_the_linux_kernel -- --ignored
+```
+
 ## Project Structure
 
 ```
@@ -103,6 +151,7 @@ See [docs/macos.md](docs/macos.md) for local Xcode development signing, Intel / 
 │   ├── cloudreve-sync/           # Core sync engine, uploader, and Windows CFAPI integration
 │   ├── cloudreve-api/            # Cloudreve REST & SSE client
 │   ├── cloudreve-file-provider/  # macOS File Provider backend and native host bridge
+│   ├── cloudreve-linux-provider/ # Linux DriveManager and FUSE filesystem
 │   └── win32_notif/              # Windows toast notifications
 ├── macos/                        # Swift File Provider extension, entitlements, and bundle script
 ├── ui/                           # React frontend (Vite + MUI)

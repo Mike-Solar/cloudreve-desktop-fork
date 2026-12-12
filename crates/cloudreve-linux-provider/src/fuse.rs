@@ -766,7 +766,7 @@ impl MountedProvider {
         let Some(session) = self.session.take() else {
             return Ok(());
         };
-        tokio::task::spawn_blocking(move || session.join())
+        tokio::task::spawn_blocking(move || drop(session))
             .await
             .context("FUSE session panicked during unmount")?;
         Ok(())
@@ -851,6 +851,8 @@ mod tests {
     #[derive(Default)]
     struct Mock {
         replies: Mutex<VecDeque<Reply>>,
+        live: bool,
+        origin: String,
     }
 
     struct Reply {
@@ -867,9 +869,17 @@ mod tests {
 
     impl Server {
         async fn new() -> Self {
+            Self::with_live(false).await
+        }
+
+        async fn with_live(live: bool) -> Self {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
-            let state = Arc::new(Mock::default());
+            let state = Arc::new(Mock {
+                replies: Mutex::default(),
+                live,
+                origin: origin.clone(),
+            });
             let router = Router::new()
                 .fallback(mock_handler)
                 .with_state(state.clone());
@@ -905,17 +915,63 @@ mod tests {
     }
 
     async fn mock_handler(State(state): State<Arc<Mock>>, request: Request) -> Response {
-        let reply = state
-            .replies
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("unexpected request");
-        assert_eq!(reply.path, request.uri().path());
-        if let Some(raw) = reply.raw {
-            Response::new(Body::from(raw))
-        } else {
-            axum::Json(reply.body).into_response()
+        let reply = state.replies.lock().unwrap().pop_front();
+        if let Some(reply) = reply {
+            assert_eq!(reply.path, request.uri().path());
+            return if let Some(raw) = reply.raw {
+                Response::new(Body::from(raw))
+            } else {
+                axum::Json(reply.body).into_response()
+            };
+        }
+        assert!(state.live, "unexpected request");
+        let url = reqwest::Url::parse(&format!("http://test{}", request.uri())).unwrap();
+        match url.path() {
+            "/api/v4/file/info" => {
+                let file = if url.query_pairs().any(|(key, value)| {
+                    (key == "id" && value == "file")
+                        || (key == "uri" && value.ends_with("/file.txt"))
+                }) {
+                    remote_file("file", "file.txt", false)
+                } else {
+                    remote_file("root", "work", true)
+                };
+                axum::Json(json!({"code": 0, "msg": "", "data": file})).into_response()
+            }
+            "/api/v4/file" => axum::Json(json!({
+                "code": 0, "msg": "", "data": ListResponse {
+                    files: vec![remote_file("file", "file.txt", false)],
+                    parent: Some(remote_file("root", "work", true)),
+                    ..Default::default()
+                }
+            }))
+            .into_response(),
+            "/api/v4/file/url" => axum::Json(json!({
+                "code": 0, "msg": "", "data": {
+                    "urls": [{"url": format!("{}/content", state.origin)}], "expires": ""
+                }
+            }))
+            .into_response(),
+            "/content" => Response::new(Body::from(b"data".to_vec())),
+            _ => axum::http::StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    fn live_config(mountpoint: &Path, origin: &str, domain: &str) -> DriveConfig {
+        DriveConfig {
+            id: domain.into(),
+            name: "FUSE test".into(),
+            instance_url: origin.into(),
+            remote_path: "cloudreve://my/work".into(),
+            credentials: Credentials {
+                access_token: Some("e30.eyJzY29wZXMiOlsiZmlsZSJdfQ.c2ln".into()),
+                access_expires: Some("2999-01-01T00:00:00Z".into()),
+                refresh_token: "refresh".into(),
+                refresh_expires: "2999-01-01T00:00:00Z".into(),
+            },
+            sync_path: mountpoint.into(),
+            enabled: true,
+            ..Default::default()
         }
     }
 
@@ -1132,6 +1188,35 @@ mod tests {
             assert_eq!(handle.item.content_version, "v2");
             drop(state);
             assert!(server.state.replies.lock().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires /dev/fuse and permission to mount"]
+    fn mounts_and_reads_through_the_linux_kernel() {
+        let runtime = Arc::new(Runtime::new().unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let mountpoint = root.path().join("mount");
+        fs::create_dir(&mountpoint).unwrap();
+        runtime.block_on(async {
+            let server = Server::with_live(true).await;
+            let domain = "00000000-0000-0000-0000-000000000003";
+            let mounted = MountedProvider::mount(
+                live_config(&mountpoint, &server.origin, domain),
+                root.path().join("provider"),
+            )
+            .await
+            .unwrap();
+
+            let entries = fs::read_dir(&mountpoint)
+                .unwrap()
+                .collect::<std::io::Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].file_name(), "file.txt");
+            assert_eq!(fs::read(mountpoint.join("file.txt")).unwrap(), b"data");
+            mounted.unmount().await.unwrap();
+            assert_eq!(fs::read_dir(&mountpoint).unwrap().count(), 0);
         });
     }
 }

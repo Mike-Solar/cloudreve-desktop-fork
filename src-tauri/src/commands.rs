@@ -731,17 +731,14 @@ pub async fn set_auto_start(enabled: bool) -> CommandResult<bool> {
 #[tauri::command]
 #[cfg(target_os = "linux")]
 pub async fn get_auto_start_enabled() -> CommandResult<bool> {
-    Ok(false)
+    cloudreve_linux_provider::platform::auto_start_enabled().map_err(|error| format!("{error:#}"))
 }
 
 #[tauri::command]
 #[cfg(target_os = "linux")]
 pub async fn set_auto_start(enabled: bool) -> CommandResult<bool> {
-    if enabled {
-        Err("Auto-start is not implemented on Linux yet".into())
-    } else {
-        Ok(false)
-    }
+    cloudreve_linux_provider::platform::set_auto_start(enabled)
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// Set notification settings for credential expiry

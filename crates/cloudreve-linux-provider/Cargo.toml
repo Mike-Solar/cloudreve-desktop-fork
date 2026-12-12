@@ -23,5 +23,6 @@ libc = "0.2"
 [dev-dependencies]
 axum = "0.7"
 cloudreve-api = { path = "../cloudreve-api" }
+reqwest = "0.12"
 serde = "1.0"
 tokio = { version = "1.35", features = ["macros", "rt-multi-thread"] }

@@ -1,0 +1,20 @@
+{
+  "bundle": {
+    "targets": ["deb", "rpm", "appimage"],
+    "linux": {
+      "deb": {
+        "depends": ["fuse3"]
+      },
+      "rpm": {
+        "depends": ["fuse3"]
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["cloudreve"]
+      }
+    }
+  }
+}

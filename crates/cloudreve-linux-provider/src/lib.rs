@@ -2,6 +2,7 @@
 
 mod fuse;
 pub mod manager;
+pub mod platform;
 
 pub use fuse::MountedProvider;
 pub use manager::DriveManager;

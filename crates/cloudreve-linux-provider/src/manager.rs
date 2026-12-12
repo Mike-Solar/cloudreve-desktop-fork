@@ -15,11 +15,10 @@ use std::{
 use tempfile::NamedTempFile;
 use tokio::sync::RwLock;
 
-/// Owns Linux drive configuration while the filesystem provider is being implemented.
+/// Owns Linux drive configuration and mounted filesystem lifetimes.
 ///
-/// Configuration is durable, but drives are reported as unavailable until a Linux
-/// mount backend is attached. This keeps configuration management separate from
-/// sync health and avoids presenting an unmounted directory as synchronized.
+/// Configuration is durable. Drives without a live FUSE session are reported as
+/// unavailable rather than presenting an unmounted directory as synchronized.
 pub struct DriveManager {
     config_file: PathBuf,
     drives: RwLock<BTreeMap<String, DriveConfig>>,
