@@ -213,12 +213,12 @@ impl Session {
                 Ok(json!({ "retry_ids": [], "domain_wide": true }))
             }
             Operation::SyncItems { ids, parents } => self.sync_items(ids, parents).await,
-            Operation::Enumerate { container } => {
+            Operation::Enumerate { container, refresh } => {
                 if container == WORKING_SET {
                     self.ensure_cache().await?;
                 } else {
                     let reconcile = !self.state.initialized || self.state.needs_reconcile;
-                    if reconcile || !self.state.enumerated_directories.contains(&container) {
+                    if refresh || reconcile || !self.state.enumerated_directories.contains(&container) {
                         self.refresh_directories(Some(&container), reconcile)
                             .await?;
                     }

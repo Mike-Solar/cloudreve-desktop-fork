@@ -1,5 +1,6 @@
 mod backend;
 mod activity;
+mod engine;
 mod ffi;
 mod model;
 mod store;
@@ -13,4 +14,5 @@ pub mod manager;
 #[cfg(target_os = "macos")]
 pub mod native;
 
-pub use model::{ConflictChoice, ConflictInfo, Item, Operation, ProviderError};
+pub use engine::ProviderEngine;
+pub use model::{ConflictChoice, ConflictInfo, Item, Operation, ProviderError, ROOT};

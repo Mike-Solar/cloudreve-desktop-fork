@@ -32,6 +32,7 @@ async fn enumerate(
         reopen(directory, id),
         Operation::Enumerate {
             container: container.into(),
+            refresh: false,
         },
         Arc::default(),
     )
@@ -58,6 +59,25 @@ fn list_uris(requests: &[Recorded]) -> Vec<&str> {
         .filter(|request| request.path == "/api/v4/file")
         .map(|request| request.query["uri"].as_str())
         .collect()
+}
+
+#[tokio::test]
+async fn fresh_enumeration_relists_an_already_populated_directory() {
+    let server = Server::new().await;
+    let (directory, id) = setup(&server);
+    enumerate_root(&server, vec![file("old", "old.txt", false)]);
+    execute(reopen(&directory, &id), Operation::Enumerate {
+        container: ROOT.into(), refresh: false,
+    }, Arc::default()).await.unwrap();
+
+    enumerate_root(&server, vec![file("new", "new.txt", false)]);
+    server.error("/api/v4/file/info", 404);
+    let value = execute(reopen(&directory, &id), Operation::Enumerate {
+        container: ROOT.into(), refresh: true,
+    }, Arc::default()).await.unwrap();
+    assert_eq!(value["items"][0]["id"], "0:new");
+    assert!(!reopen(&directory, &id).state().unwrap().items.contains_key("0:old"));
+    server.done();
 }
 
 #[tokio::test]

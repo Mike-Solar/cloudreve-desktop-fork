@@ -1,10 +1,12 @@
+use crate::MountedProvider;
 use anyhow::{Context, Result, ensure};
+use cloudreve_file_provider::ProviderEngine;
 use cloudreve_sync::{
     Credentials, DriveConfig, DriveInfo, DriveInfoStatus, EventBroadcaster, StatusSummary,
     drive::types::DriveState,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -22,6 +24,9 @@ pub struct DriveManager {
     config_file: PathBuf,
     drives: RwLock<BTreeMap<String, DriveConfig>>,
     events: Arc<EventBroadcaster>,
+    mounts: tokio::sync::Mutex<HashMap<String, MountedProvider>>,
+    provider_root: PathBuf,
+    mount_enabled: bool,
 }
 
 impl DriveManager {
@@ -29,17 +34,28 @@ impl DriveManager {
         let home = dirs::home_dir().context("Failed to get user home directory")?;
         let directory = home.join(".cloudreve");
         fs::create_dir_all(&directory).context("Failed to create .cloudreve config directory")?;
-        Ok(Self::with_config_file(
-            directory.join("drives.json"),
-            events,
-        ))
-    }
-
-    fn with_config_file(config_file: PathBuf, events: Arc<EventBroadcaster>) -> Self {
-        Self {
-            config_file,
+        Ok(Self {
+            config_file: directory.join("drives.json"),
             drives: RwLock::new(BTreeMap::new()),
             events,
+            mounts: tokio::sync::Mutex::new(HashMap::new()),
+            provider_root: directory.join("linux-provider"),
+            mount_enabled: true,
+        })
+    }
+
+    #[cfg(test)]
+    fn with_config_file(config_file: PathBuf, events: Arc<EventBroadcaster>) -> Self {
+        Self {
+            config_file: config_file.clone(),
+            drives: RwLock::new(BTreeMap::new()),
+            events,
+            mounts: tokio::sync::Mutex::new(HashMap::new()),
+            provider_root: config_file
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("provider"),
+            mount_enabled: false,
         }
     }
 
@@ -57,16 +73,35 @@ impl DriveManager {
             DriveState::default()
         };
 
-        let mut drives = self.drives.write().await;
-        *drives = state
+        let loaded = state
             .drives
             .into_iter()
-            .map(|config| (config.id.clone(), config))
-            .collect();
+            .map(|mut config| {
+                if self.mount_enabled
+                    && let Ok(provider) =
+                        ProviderEngine::new(self.provider_root.clone(), &config.id).config()
+                    && provider.id == config.id
+                    && provider.instance_url == config.instance_url
+                    && provider.user_id == config.user_id
+                {
+                    config.credentials = provider.credentials;
+                }
+                (config.id.clone(), config)
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut drives = self.drives.write().await;
+        *drives = loaded;
         if drives.is_empty() {
             self.events.no_drive();
         }
         tracing::info!(count = drives.len(), "Loaded Linux drive configurations");
+        let configurations = drives.values().cloned().collect::<Vec<_>>();
+        drop(drives);
+        for config in configurations {
+            if let Err(error) = self.mount_drive(config.clone()).await {
+                tracing::error!(drive = %config.id, %error, "Failed to mount Linux drive");
+            }
+        }
         Ok(())
     }
 
@@ -96,6 +131,28 @@ impl DriveManager {
         Ok(())
     }
 
+    async fn mount_drive(&self, config: DriveConfig) -> Result<()> {
+        if !self.mount_enabled {
+            return Ok(());
+        }
+        let mut mounts = self.mounts.lock().await;
+        if mounts.contains_key(&config.id) {
+            return Ok(());
+        }
+        let id = config.id.clone();
+        let mounted = MountedProvider::mount(config, self.provider_root.clone()).await?;
+        mounts.insert(id, mounted);
+        Ok(())
+    }
+
+    async fn unmount_drive(&self, id: &str) -> Result<()> {
+        let mounted = self.mounts.lock().await.remove(id);
+        if let Some(mounted) = mounted {
+            mounted.unmount().await?;
+        }
+        Ok(())
+    }
+
     pub async fn add_drive(&self, config: DriveConfig) -> Result<String> {
         ensure!(!config.id.is_empty(), "Drive ID cannot be empty");
         ensure!(
@@ -118,17 +175,25 @@ impl DriveManager {
         );
         let id = config.id.clone();
         let mut updated = drives.clone();
-        updated.insert(id.clone(), config);
+        updated.insert(id.clone(), config.clone());
         Self::save(&self.config_file, &updated)?;
         *drives = updated;
+        drop(drives);
+        self.mount_drive(config).await.with_context(|| {
+            format!("Drive configuration was saved, but FUSE mount failed for {id}")
+        })?;
         Ok(id)
     }
 
     pub async fn remove_drive(&self, id: &str) -> Result<Option<DriveConfig>> {
-        let mut drives = self.drives.write().await;
-        if !drives.contains_key(id) {
+        if !self.drives.read().await.contains_key(id) {
             return Ok(None);
         }
+        self.unmount_drive(id).await?;
+        if self.mount_enabled {
+            ProviderEngine::new(self.provider_root.clone(), id).delete_config()?;
+        }
+        let mut drives = self.drives.write().await;
         let mut updated = drives.clone();
         let mut removed = updated.remove(id);
         Self::save(&self.config_file, &updated)?;
@@ -162,7 +227,17 @@ impl DriveManager {
         config.name = name;
         config.credentials = credentials;
         Self::save(&self.config_file, &updated)?;
+        let remount = updated.get(id).cloned();
         *drives = updated;
+        drop(drives);
+        if self.mount_enabled {
+            self.unmount_drive(id).await?;
+            if let Some(config) = remount {
+                self.mount_drive(config).await.with_context(|| {
+                    format!("Credentials were saved, but FUSE remount failed for {id}")
+                })?;
+            }
+        }
         Ok(())
     }
 
@@ -194,11 +269,16 @@ impl DriveManager {
     }
 
     pub async fn get_drives_info(&self) -> Result<Vec<DriveInfo>> {
-        Ok(self
+        let configs = self
             .drives
             .read()
             .await
             .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        let mounts = self.mounts.lock().await;
+        Ok(configs
+            .iter()
             .map(|config| DriveInfo {
                 id: config.id.clone(),
                 name: config.name.clone(),
@@ -213,6 +293,8 @@ impl DriveManager {
                     .is_ok_and(|expires| expires <= chrono::Utc::now())
                 {
                     DriveInfoStatus::CredentialExpired
+                } else if mounts.contains_key(&config.id) {
+                    DriveInfoStatus::Active
                 } else {
                     DriveInfoStatus::Unavailable
                 },
@@ -223,11 +305,12 @@ impl DriveManager {
 
     pub async fn get_sync_status(&self, id: &str) -> Result<serde_json::Value> {
         ensure!(self.drives.read().await.contains_key(id), "Unknown drive");
+        let mounted = self.mounts.lock().await.contains_key(id);
         Ok(serde_json::json!({
             "drive_id": id,
             "managed_by": "linux_provider",
-            "status": "unavailable",
-            "detail": "Linux filesystem synchronization is not implemented",
+            "status": if mounted { "active" } else { "unavailable" },
+            "detail": if mounted { "FUSE mount is active" } else { "FUSE mount is unavailable" },
         }))
     }
 
@@ -256,8 +339,12 @@ impl DriveManager {
     }
 
     pub async fn shutdown(&self) {
-        // There are no mount or watcher tasks yet. All configuration changes are
-        // persisted before their methods return.
+        let mounts = std::mem::take(&mut *self.mounts.lock().await);
+        for (id, mounted) in mounts {
+            if let Err(error) = mounted.unmount().await {
+                tracing::warn!(drive = %id, %error, "Failed to unmount Linux drive");
+            }
+        }
     }
 }
 

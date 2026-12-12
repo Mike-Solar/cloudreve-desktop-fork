@@ -160,6 +160,8 @@ pub enum Operation {
     },
     Enumerate {
         container: String,
+        #[serde(default)]
+        refresh: bool,
     },
     Changes {
         container: String,
