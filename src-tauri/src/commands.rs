@@ -11,6 +11,7 @@ use tauri::{
     webview::WebviewWindowBuilder,
     AppHandle, Manager, State, WebviewUrl,
 };
+#[cfg(any(windows, target_os = "macos"))]
 use tauri::utils::{config::WindowEffectsConfig, WindowEffect};
 #[cfg(windows)]
 use tauri_plugin_frame::WebviewWindowExt;
@@ -206,7 +207,7 @@ pub async fn list_drives(state: State<'_, AppStateHandle>) -> CommandResult<Vec<
     let app_state = state.require()?;
     #[cfg(windows)]
     { Ok(app_state.drive_manager.list_drives().await) }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     { app_state.drive_manager.list_drives().await.map_err(|e| e.to_string()) }
 }
 
@@ -492,6 +493,12 @@ pub async fn open_drive(state: State<'_, AppStateHandle>, drive_id: String) -> C
             .find(|drive| drive.id == drive_id).ok_or_else(|| "Unknown drive".to_string())?;
         showfile::show_path_in_file_manager(drive.sync_path);
     }
+    #[cfg(target_os = "linux")]
+    {
+        let drive = app_state.drive_manager.list_drives().await.map_err(|e| e.to_string())?
+            .into_iter().find(|drive| drive.id == drive_id).ok_or_else(|| "Unknown drive".to_string())?;
+        showfile::show_path_in_file_manager(drive.sync_path);
+    }
     Ok(())
 }
 
@@ -721,6 +728,22 @@ pub async fn set_auto_start(enabled: bool) -> CommandResult<bool> {
         .await.map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+#[cfg(target_os = "linux")]
+pub async fn get_auto_start_enabled() -> CommandResult<bool> {
+    Ok(false)
+}
+
+#[tauri::command]
+#[cfg(target_os = "linux")]
+pub async fn set_auto_start(enabled: bool) -> CommandResult<bool> {
+    if enabled {
+        Err("Auto-start is not implemented on Linux yet".into())
+    } else {
+        Ok(false)
+    }
+}
+
 /// Set notification settings for credential expiry
 #[tauri::command]
 pub async fn set_notify_credential_expired(enabled: bool) -> CommandResult<()> {
@@ -837,6 +860,8 @@ pub async fn open_log_folder() -> CommandResult<()> {
     #[cfg(windows)]
     showfile::show_path_in_file_manager(format!("{}\\", log_dir.display()));
     #[cfg(target_os = "macos")]
+    showfile::show_path_in_file_manager(log_dir);
+    #[cfg(target_os = "linux")]
     showfile::show_path_in_file_manager(log_dir);
     Ok(())
 }

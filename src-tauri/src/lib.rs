@@ -4,6 +4,8 @@ use cloudreve_sync::{ConfigManager, EventBroadcaster, LogConfig, LogGuard};
 use cloudreve_sync::{DriveManager, shellext::shell_service::ServiceHandle};
 #[cfg(target_os = "macos")]
 use cloudreve_file_provider::manager::DriveManager;
+#[cfg(target_os = "linux")]
+use cloudreve_linux_provider::DriveManager;
 use std::sync::{Arc, OnceLock};
 #[cfg(windows)]
 use std::sync::Mutex;

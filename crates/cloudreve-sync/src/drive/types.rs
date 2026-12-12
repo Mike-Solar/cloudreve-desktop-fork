@@ -122,7 +122,7 @@ pub enum DriveInfoStatus {
     CredentialExpired,
     #[cfg(target_os = "macos")]
     SystemManaged,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     Unavailable,
     #[cfg(target_os = "macos")]
     NeedsEnablement,

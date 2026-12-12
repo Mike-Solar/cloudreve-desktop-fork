@@ -54,6 +54,9 @@ tauri-plugin-os = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 cloudreve-file-provider = { path = "../crates/cloudreve-file-provider" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+cloudreve-linux-provider = { path = "../crates/cloudreve-linux-provider" }
+
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.58.0"
 features = ["Foundation", "ApplicationModel"]

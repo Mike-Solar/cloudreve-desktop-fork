@@ -776,6 +776,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "cloudreve-file-provider",
+ "cloudreve-linux-provider",
  "cloudreve-sync",
  "file_icon_provider",
  "log",
@@ -822,6 +823,20 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "cloudreve-linux-provider"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "cloudreve-sync",
+ "dirs 5.0.1",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -6,4 +6,5 @@ members = [
     "crates/cloudreve-file-provider",
     "crates/win32_notif",
     "src-tauri",
+    "crates/cloudreve-linux-provider",
 ]
