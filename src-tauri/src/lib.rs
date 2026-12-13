@@ -94,6 +94,20 @@ async fn init_sync_service(app: AppHandle) -> anyhow::Result<()> {
     drive_manager.spawn_command_processor().await;
     tracing::info!(target: "main", "DriveManager command processor started");
 
+    #[cfg(target_os = "linux")]
+    drive_manager.start_shell_server().await?;
+
+    // Linux performs a recursive scan and starts SSE before each mount. Publish
+    // the manager first so settings and drive status remain available while that
+    // potentially long initialization continues in the background.
+    #[cfg(target_os = "linux")]
+    APP_STATE
+        .set(AppState {
+            drive_manager: drive_manager.clone(),
+            event_broadcaster: event_broadcaster.clone(),
+        })
+        .map_err(|_| anyhow::anyhow!("App state already initialized"))?;
+
     // Load drive configurations from disk
     drive_manager
         .load()
@@ -120,6 +134,7 @@ async fn init_sync_service(app: AppHandle) -> anyhow::Result<()> {
     event_broadcaster.connection_status_changed(true);
 
     // Store the state in the global cell
+    #[cfg(not(target_os = "linux"))]
     let state = AppState {
         drive_manager,
         event_broadcaster: event_broadcaster.clone(),
@@ -127,6 +142,7 @@ async fn init_sync_service(app: AppHandle) -> anyhow::Result<()> {
         shell_service: Mutex::new(shell_service),
     };
 
+    #[cfg(not(target_os = "linux"))]
     APP_STATE
         .set(state)
         .map_err(|_| anyhow::anyhow!("App state already initialized"))?;

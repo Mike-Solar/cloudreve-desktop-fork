@@ -1,0 +1,6 @@
+{
+    "KPlugin": {
+        "Description": "Cloudreve file actions",
+        "ServiceTypes": ["KFileItemActionPlugin"]
+    }
+}

@@ -185,6 +185,9 @@ pub struct Snapshot {
     pub initialized: bool,
     #[serde(default)]
     pub needs_reconcile: bool,
+    /// A complete recursive tree was built, rather than a lazily populated subset.
+    #[serde(default)]
+    pub full_tree: bool,
     /// Complete listings and successfully created local folders populate this set.
     #[serde(default)]
     pub enumerated_directories: BTreeSet<String>,
@@ -213,6 +216,7 @@ impl Default for Snapshot {
             creates: BTreeMap::new(),
             initialized: false,
             needs_reconcile: false,
+            full_tree: false,
             enumerated_directories: BTreeSet::new(),
             mutations: BTreeMap::new(),
             conflicts: BTreeMap::new(),

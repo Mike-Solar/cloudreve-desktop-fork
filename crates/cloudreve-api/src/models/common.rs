@@ -1,5 +1,14 @@
 use serde::{Deserialize, Serialize};
 
+/// Deserialize a nullable JSON collection, treating null as its empty default.
+pub fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// Pagination results
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PaginationResults {

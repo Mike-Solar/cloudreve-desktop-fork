@@ -203,6 +203,7 @@ pub struct StoragePolicy {
 /// List response
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ListResponse {
+    #[serde(default, deserialize_with = "super::common::deserialize_null_default")]
     pub files: Vec<FileResponse>,
     pub pagination: PaginationResults,
     pub props: NavigatorProps,
@@ -228,7 +229,9 @@ pub struct NavigatorProps {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capability: Option<String>,
     pub max_page_size: i32,
+    #[serde(default, deserialize_with = "super::common::deserialize_null_default")]
     pub order_by_options: Vec<String>,
+    #[serde(default, deserialize_with = "super::common::deserialize_null_default")]
     pub order_direction_options: Vec<String>,
 }
 
@@ -568,4 +571,26 @@ pub enum FileEvent {
     ReconnectRequired,
     /// Batch of file events with data
     Event(Vec<FileEventData>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_response_treats_null_collections_as_empty() {
+        let response: ListResponse = serde_json::from_value(serde_json::json!({
+            "files": null,
+            "pagination": {"page": 0, "page_size": 2000},
+            "props": {
+                "max_page_size": 2000,
+                "order_by_options": null,
+                "order_direction_options": null
+            }
+        }))
+        .unwrap();
+        assert!(response.files.is_empty());
+        assert!(response.props.order_by_options.is_empty());
+        assert!(response.props.order_direction_options.is_empty());
+    }
 }

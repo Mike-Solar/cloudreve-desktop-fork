@@ -1,0 +1,10 @@
+[Unit]
+Description=Cloudreve Dolphin integration environment
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env QT_PLUGIN_PATH=@PLUGIN_PATH@ /usr/bin/dbus-update-activation-environment --systemd QT_PLUGIN_PATH
+ExecStart=/usr/bin/kbuildsycoca6
+
+[Install]
+WantedBy=default.target

@@ -134,7 +134,22 @@ For AppImage builds on Arch Linux, point linuxdeploy at the distribution's GTK l
 LD_GTK_LIBRARY_PATH=/usr/lib cargo tauri build
 ```
 
-Adding a drive mounts it at the selected empty directory; root privileges are not required. Local writes are buffered in per-handle temporary files and uploaded on flush or fsync. Closing the app, removing a drive, or reauthorizing it unmounts the filesystem. Nautilus/Dolphin sync-state badges and context-menu extensions are not currently included.
+Adding a drive mounts it at the selected empty directory; root privileges are not required. Local writes are buffered in per-handle temporary files and uploaded on flush or fsync. Closing the app, removing a drive, or reauthorizing it unmounts the filesystem. Nautilus-specific extensions are not currently included; Dolphin integration is described below.
+
+On the first startup, or when no complete snapshot exists, the client subscribes to file events and builds the complete directory tree with concurrent recursive file/folder queries before exposing the mount. Later startups reuse the complete snapshot instead of rescanning every directory. SSE updates the persistent snapshot and invalidates FUSE/kernel caches immediately; reconnects reconcile the scanned tree so missed events do not leave stale or empty directories. Opening a directory reads the local snapshot and never implicitly starts a whole-tree reconciliation; the five-minute metadata/listing TTL is only a fallback for missed events. File contents use an on-disk cache keyed by remote content version, so cache hits do not contact the server. Local mutations invalidate metadata views immediately, while uploads still verify remote versions to prevent silent overwrites.
+
+#### Dolphin integration
+
+KF6 overlay and file-action plugins are included. They display cached/cloud/syncing/conflict/offline states and add Cloudreve actions for View online, Download to this device, Remove download, Sync now, and Open Cloudreve. The plugins communicate with the app through `/run/user/<uid>/cloudreve-desktop/shell.sock` and do not contact the server from Dolphin's UI thread.
+
+Build and install them for the current user:
+
+```bash
+bash linux/install-dolphin.sh
+source target/dolphin-plugin/prefix.sh
+```
+
+The build requires CMake, Extra CMake Modules, Qt 6, and KF6 KIO. The installer enables the `cloudreve-dolphin-plugin` systemd user service, which exports `QT_PLUGIN_PATH` and refreshes the KDE plugin cache on every login, so no manual environment setup is needed on later logins. Restart Dolphin after the first installation. Enable Cloudreve's own autostart separately in Settings to keep the shell socket available. Existing complete snapshots can be mounted while the server is unavailable; metadata and already cached content remain available, while uncached content returns a network-unreachable error.
 
 Run the normal Linux provider tests, plus the opt-in real kernel mount test where `/dev/fuse` is available:
 

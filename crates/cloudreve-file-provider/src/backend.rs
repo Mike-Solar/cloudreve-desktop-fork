@@ -25,13 +25,19 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
-    path::Path,
-    sync::{Arc, atomic::Ordering},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, atomic::Ordering},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod mutations;
 mod conflicts;
+
+static CLIENTS: OnceLock<Mutex<HashMap<(PathBuf, String), Arc<Client>>>> = OnceLock::new();
+
+fn clients() -> &'static Mutex<HashMap<(PathBuf, String), Arc<Client>>> {
+    CLIENTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub async fn execute(
     store: DomainStore,
@@ -65,11 +71,43 @@ async fn client_for(
         config.enabled,
         ProviderError::new("not_authenticated", "This drive is disconnected")
     );
-    let mut client = Client::new(
-        ClientConfig::new(&config.instance_url)
-            .with_client_id(client_id.unwrap_or(&config.id))
-            .with_user_agent(cloudreve_sync::USER_AGENT),
+    let config_path = store.directory.join("config.json");
+    let key = (
+        store.directory.clone(),
+        client_id.unwrap_or(&config.id).to_string(),
     );
+    let client = {
+        let mut clients = clients()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("HTTP client cache is poisoned"))?;
+        clients
+            .entry(key)
+            .or_insert_with(|| {
+                let mut client = Client::new(
+                    ClientConfig::new(&config.instance_url)
+                        .with_client_id(client_id.unwrap_or(&config.id))
+                        .with_user_agent(cloudreve_sync::USER_AGENT),
+                );
+                let initial_config = config.clone();
+                client.set_on_credential_refreshed(Arc::new(move |token| {
+                    let path = config_path.clone();
+                    let mut config = initial_config.clone();
+                    Box::pin(async move {
+                        config.credentials = Credentials {
+                            access_token: Some(token.access_token),
+                            access_expires: Some(token.access_expires),
+                            refresh_token: token.refresh_token,
+                            refresh_expires: token.refresh_expires,
+                        };
+                        atomic_write(&path, &config).map_err(|e| {
+                            ApiError::Other(format!("Cannot persist refreshed credentials: {e:#}"))
+                        })
+                    })
+                }));
+                Arc::new(client)
+            })
+            .clone()
+    };
     client
         .set_tokens_with_expiry(&Token {
             access_token: config.credentials.access_token.clone().unwrap_or_default(),
@@ -82,25 +120,7 @@ async fn client_for(
             refresh_expires: config.credentials.refresh_expires.clone(),
         })
         .await?;
-    let config_path = store.directory.join("config.json");
-    let initial_config = config.clone();
-    // The domain lock is held for the complete operation, including token rotation.
-    client.set_on_credential_refreshed(Arc::new(move |token| {
-        let path = config_path.clone();
-        let mut config = initial_config.clone();
-        Box::pin(async move {
-            config.credentials = Credentials {
-                access_token: Some(token.access_token),
-                access_expires: Some(token.access_expires),
-                refresh_token: token.refresh_token,
-                refresh_expires: token.refresh_expires,
-            };
-            atomic_write(&path, &config).map_err(|e| {
-                ApiError::Other(format!("Cannot persist refreshed credentials: {e:#}"))
-            })
-        })
-    }));
-    Ok((config, Arc::new(client)))
+    Ok((config, client))
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -213,14 +233,26 @@ impl Session {
                 Ok(json!({ "retry_ids": [], "domain_wide": true }))
             }
             Operation::SyncItems { ids, parents } => self.sync_items(ids, parents).await,
-            Operation::Enumerate { container, refresh } => {
+            Operation::Enumerate {
+                container,
+                refresh,
+                offline,
+            } => {
                 if container == WORKING_SET {
                     self.ensure_cache().await?;
                 } else {
                     let reconcile = !self.state.initialized || self.state.needs_reconcile;
-                    if refresh || reconcile || !self.state.enumerated_directories.contains(&container) {
-                        self.refresh_directories(Some(&container), reconcile)
-                            .await?;
+                    let offline = offline && self.state.full_tree;
+                    if !offline {
+                        if refresh {
+                            // An explicit directory refresh must not turn into a
+                            // whole-tree reconciliation when the stream is degraded.
+                            self.refresh_directories(Some(&container), false).await?;
+                        } else if reconcile || !self.state.enumerated_directories.contains(&container)
+                        {
+                            self.refresh_directories(Some(&container), reconcile)
+                                .await?;
+                        }
                     }
                 }
                 let items: Vec<_> = self
@@ -243,6 +275,13 @@ impl Session {
                     );
                 }
                 Ok(json!({ "items": items, "anchor": self.state.anchor() }))
+            }
+            Operation::ScanTree { refresh } => {
+                if refresh {
+                    self.scan_tree().await
+                } else {
+                    Ok(self.tree_snapshot())
+                }
             }
             Operation::Changes { container, anchor } => {
                 // Reject unknown anchors before doing an expensive remote scan.
@@ -726,6 +765,7 @@ impl Session {
         let mut files = Vec::new();
         let mut previous = None;
         let mut cursors = std::collections::BTreeSet::new();
+        let expected_parent = CrUri::new(uri)?.pure_uri(&[])?.to_string();
         loop {
             let page = self
                 .client
@@ -737,7 +777,7 @@ impl Session {
                 .as_ref()
                 .context("Server did not identify the listed directory")?;
             ensure!(
-                parent.file_type == 1 && canonical(&parent.path)? == canonical(uri)?,
+                parent.file_type == 1 && canonical(&parent.path)? == canonical(&expected_parent)?,
                 "Server listed a different directory; refusing to infer deletions"
             );
             let cursor = (
@@ -762,6 +802,62 @@ impl Session {
 
     async fn refresh(&mut self) -> Result<()> {
         self.refresh_directories(None, true).await
+    }
+
+    fn tree_snapshot(&self) -> Value {
+        json!({
+            "items": self.state.items.values().collect::<Vec<_>>(),
+            "directories": self.state.enumerated_directories,
+            "full_tree": self.state.full_tree,
+        })
+    }
+
+    async fn scan_tree(&mut self) -> Result<Value> {
+        let root = self.root().await?;
+        let file_query = format!("{}?type=file", root.uri);
+        let folder_query = format!("{}?type=folder", root.uri);
+        let (files, mut folders) = tokio::try_join!(
+            self.list(&file_query),
+            self.list(&folder_query),
+        )?;
+        folders.sort_by_key(|file| {
+            CrUri::new(&file.path)
+                .map(|uri| uri.elements().len())
+                .unwrap_or_default()
+        });
+
+        let mut items = BTreeMap::new();
+        cache_item(&mut items, root.clone())?;
+        let mut folder_ids = BTreeMap::from([(canonical(&root.uri)?, ROOT.to_string())]);
+        for file in folders.into_iter().chain(files) {
+            if file.id == root.remote_id {
+                continue;
+            }
+            let parent = CrUri::new(&file.path)?.parent()?.to_string();
+            let parent_id = folder_ids.get(&canonical(&parent)?).cloned().ok_or_else(|| {
+                ProviderError::new(
+                    "incomplete_tree",
+                    format!("Recursive listing omitted the parent of {}", file.path),
+                )
+            })?;
+            let item = Item::from_remote(&file, parent_id, false)?;
+            if item.folder {
+                folder_ids.insert(canonical(&file.path)?, item.id.clone());
+            }
+            cache_item(&mut items, item)?;
+        }
+        validate_parents(&items)?;
+        let directories = items
+            .values()
+            .filter(|item| item.folder)
+            .map(|item| item.id.clone())
+            .collect();
+        self.state.replace(items);
+        self.state.enumerated_directories = directories;
+        self.state.initialized = true;
+        self.state.needs_reconcile = false;
+        self.state.full_tree = true;
+        Ok(self.tree_snapshot())
     }
 
     async fn sync_items(&mut self, ids: Vec<String>, parents: bool) -> Result<Value> {
@@ -1074,34 +1170,38 @@ impl Session {
     }
 
     async fn download(&self, item: &Item, destination: &Path) -> Result<()> {
-        let temporary = tempfile::NamedTempFile::new_in(
-            destination.parent().context("Missing download directory")?,
-        )?;
-        let mut output = tokio::fs::File::from_std(temporary.reopen()?);
-        let mut length = 0u64;
-        self.control
-            .total
-            .store(item.size as u64, Ordering::Relaxed);
-        if item.size > 0 {
-            let mut stream = self.content_response(item).await?.bytes_stream();
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
-                length += chunk.len() as u64;
-                ensure!(
-                    length <= item.size as u64,
-                    "Download exceeds the pinned version's size"
-                );
-                output.write_all(&chunk).await?;
-                self.control.completed.store(length, Ordering::Relaxed);
+        let partial = destination.with_extension("data.part");
+        let result = async {
+            let mut output = tokio::fs::File::create(&partial).await?;
+            let mut length = 0u64;
+            self.control
+                .total
+                .store(item.size as u64, Ordering::Relaxed);
+            if item.size > 0 {
+                let mut stream = self.content_response(item).await?.bytes_stream();
+                while let Some(chunk) = stream.next().await {
+                    let chunk = chunk?;
+                    length += chunk.len() as u64;
+                    ensure!(
+                        length <= item.size as u64,
+                        "Download exceeds the pinned version's size"
+                    );
+                    output.write_all(&chunk).await?;
+                    output.flush().await?;
+                    self.control.completed.store(length, Ordering::Relaxed);
+                }
             }
+            ensure!(length == item.size as u64, "Incomplete download");
+            output.sync_all().await?;
+            drop(output);
+            tokio::fs::rename(&partial, destination).await?;
+            Ok::<(), anyhow::Error>(())
         }
-        ensure!(length == item.size as u64, "Incomplete download");
-        output.sync_all().await?;
-        drop(output);
-        temporary
-            .persist_noclobber(destination)
-            .map_err(|e| e.error)?;
-        Ok(())
+        .await;
+        if result.is_err() {
+            let _ = tokio::fs::remove_file(&partial).await;
+        }
+        result
     }
 
     async fn upload(&self, item: &Item, contents: &Path) -> Result<()> {

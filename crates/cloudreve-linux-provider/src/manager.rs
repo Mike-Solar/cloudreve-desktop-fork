@@ -23,8 +23,11 @@ pub struct DriveManager {
     config_file: PathBuf,
     drives: RwLock<BTreeMap<String, DriveConfig>>,
     events: Arc<EventBroadcaster>,
-    mounts: tokio::sync::Mutex<HashMap<String, MountedProvider>>,
-    provider_root: PathBuf,
+    pub(crate) mounts: tokio::sync::Mutex<HashMap<String, MountedProvider>>,
+    mount_operation_lock: tokio::sync::Mutex<()>,
+    shell_cancel: tokio_util::sync::CancellationToken,
+    shell_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    pub(crate) provider_root: PathBuf,
     mount_enabled: bool,
 }
 
@@ -38,6 +41,9 @@ impl DriveManager {
             drives: RwLock::new(BTreeMap::new()),
             events,
             mounts: tokio::sync::Mutex::new(HashMap::new()),
+            mount_operation_lock: tokio::sync::Mutex::new(()),
+            shell_cancel: tokio_util::sync::CancellationToken::new(),
+            shell_task: tokio::sync::Mutex::new(None),
             provider_root: directory.join("linux-provider"),
             mount_enabled: true,
         })
@@ -50,12 +56,30 @@ impl DriveManager {
             drives: RwLock::new(BTreeMap::new()),
             events,
             mounts: tokio::sync::Mutex::new(HashMap::new()),
+            mount_operation_lock: tokio::sync::Mutex::new(()),
+            shell_cancel: tokio_util::sync::CancellationToken::new(),
+            shell_task: tokio::sync::Mutex::new(None),
             provider_root: config_file
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
                 .join("provider"),
             mount_enabled: false,
         }
+    }
+
+    pub async fn start_shell_server(self: &Arc<Self>) -> Result<()> {
+        let mut task = self.shell_task.lock().await;
+        if task.is_some() {
+            return Ok(());
+        }
+        let manager = self.clone();
+        let cancel = self.shell_cancel.clone();
+        *task = Some(tokio::spawn(async move {
+            if let Err(error) = crate::shell::serve(manager, cancel).await {
+                tracing::warn!(%error, "Dolphin shell integration stopped");
+            }
+        }));
+        Ok(())
     }
 
     pub async fn load(&self) -> Result<()> {
@@ -134,21 +158,24 @@ impl DriveManager {
         if !self.mount_enabled {
             return Ok(());
         }
-        let mut mounts = self.mounts.lock().await;
-        if mounts.contains_key(&config.id) {
+        let _operation = self.mount_operation_lock.lock().await;
+        if self.mounts.lock().await.contains_key(&config.id) {
             return Ok(());
         }
         let id = config.id.clone();
         let mounted = MountedProvider::mount(config, self.provider_root.clone()).await?;
-        mounts.insert(id, mounted);
+        self.mounts.lock().await.insert(id, mounted);
+        crate::shell::notify_refresh();
         Ok(())
     }
 
     async fn unmount_drive(&self, id: &str) -> Result<()> {
+        let _operation = self.mount_operation_lock.lock().await;
         let mounted = self.mounts.lock().await.remove(id);
         if let Some(mounted) = mounted {
             mounted.unmount().await?;
         }
+        crate::shell::notify_refresh();
         Ok(())
     }
 
@@ -338,6 +365,11 @@ impl DriveManager {
     }
 
     pub async fn shutdown(&self) {
+        self.shell_cancel.cancel();
+        if let Some(task) = self.shell_task.lock().await.take() {
+            task.abort();
+        }
+        let _operation = self.mount_operation_lock.lock().await;
         let mounts = std::mem::take(&mut *self.mounts.lock().await);
         for (id, mounted) in mounts {
             if let Err(error) = mounted.unmount().await {

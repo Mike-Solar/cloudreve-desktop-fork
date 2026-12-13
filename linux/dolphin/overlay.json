@@ -1,0 +1,6 @@
+{
+    "KPlugin": {
+        "Description": "Cloudreve sync status overlays",
+        "ServiceTypes": ["KOverlayIconPlugin"]
+    }
+}

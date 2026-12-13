@@ -33,6 +33,7 @@ async fn enumerate(
         Operation::Enumerate {
             container: container.into(),
             refresh: false,
+            offline: false,
         },
         Arc::default(),
     )
@@ -67,16 +68,39 @@ async fn fresh_enumeration_relists_an_already_populated_directory() {
     let (directory, id) = setup(&server);
     enumerate_root(&server, vec![file("old", "old.txt", false)]);
     execute(reopen(&directory, &id), Operation::Enumerate {
-        container: ROOT.into(), refresh: false,
+        container: ROOT.into(), refresh: false, offline: false,
     }, Arc::default()).await.unwrap();
 
+    let mut state = reopen(&directory, &id).state().unwrap();
+    state.needs_reconcile = true;
+    reopen(&directory, &id).save_state(&state).unwrap();
     enumerate_root(&server, vec![file("new", "new.txt", false)]);
     server.error("/api/v4/file/info", 404);
     let value = execute(reopen(&directory, &id), Operation::Enumerate {
-        container: ROOT.into(), refresh: true,
+        container: ROOT.into(), refresh: true, offline: false,
     }, Arc::default()).await.unwrap();
     assert_eq!(value["items"][0]["id"], "0:new");
     assert!(!reopen(&directory, &id).state().unwrap().items.contains_key("0:old"));
+    server.done();
+}
+
+#[tokio::test]
+async fn offline_enumeration_never_starts_a_whole_tree_reconciliation() {
+    let server = Server::new().await;
+    let (directory, id) = setup(&server);
+    enumerate_root(&server, vec![file("cached", "cached.txt", false)]);
+    execute(reopen(&directory, &id), Operation::Enumerate {
+        container: ROOT.into(), refresh: false, offline: false,
+    }, Arc::default()).await.unwrap();
+    let mut state = reopen(&directory, &id).state().unwrap();
+    state.needs_reconcile = true;
+    state.full_tree = true;
+    reopen(&directory, &id).save_state(&state).unwrap();
+
+    let value = execute(reopen(&directory, &id), Operation::Enumerate {
+        container: ROOT.into(), refresh: false, offline: true,
+    }, Arc::default()).await.unwrap();
+    assert_eq!(value["items"][0]["id"], "0:cached");
     server.done();
 }
 

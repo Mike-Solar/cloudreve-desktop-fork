@@ -162,6 +162,12 @@ pub enum Operation {
         container: String,
         #[serde(default)]
         refresh: bool,
+        #[serde(default)]
+        offline: bool,
+    },
+    ScanTree {
+        #[serde(default)]
+        refresh: bool,
     },
     Changes {
         container: String,
